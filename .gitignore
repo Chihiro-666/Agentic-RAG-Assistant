@@ -3,6 +3,7 @@ __pycache__/
 .vscode/
 .env
 .venv/
+evaluation/runs/
 venv/
 
 qdrant_db/

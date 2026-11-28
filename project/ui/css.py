@@ -168,6 +168,14 @@ custom_css = """
     }
     #chatbot .message-wrap, #chatbot > div { gap: 12px !important; padding: clamp(10px, 2vw, 20px) !important; }
     #chatbot .message, #chatbot .message-row { border-radius: 14px !important; }
+    #chatbot button[aria-label*="undo" i],
+    #chatbot button[title*="undo" i],
+    #chatbot button[data-testid*="undo" i],
+    #chatbot button[aria-label*="撤销"],
+    #chatbot button[title*="撤销"],
+    #chatbot button[data-testid*="撤销"] {
+        display: none !important;
+    }
 
     #chatbot .bot {
         background: var(--bot-bg) !important;

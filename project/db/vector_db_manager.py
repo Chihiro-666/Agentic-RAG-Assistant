@@ -35,7 +35,7 @@ class VectorDbManager:
                 vectors_config=qmodels.VectorParams(size=expected_size, distance=qmodels.Distance.COSINE),
                 sparse_vectors_config={config.SPARSE_VECTOR_NAME: qmodels.SparseVectorParams()},
             )
-            print(f"✓ 集合已创建：{collection_name}")
+            print(f"集合已创建：{collection_name}")
         else:
             collection_info = self.__client.get_collection(collection_name)
             existing_size = self._collection_vector_size(collection_info)
@@ -45,7 +45,7 @@ class VectorDbManager:
                     f"{existing_size}，但嵌入模型“{config.DENSE_MODEL}”生成的维度为 "
                     f"{expected_size}。更换嵌入模型后，请清空集合并重新建立索引。"
                 )
-            print(f"✓ 集合已存在：{collection_name}")
+            print(f"集合已存在：{collection_name}")
 
     def delete_collection(self, collection_name):
         try:

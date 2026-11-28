@@ -81,16 +81,20 @@ class RAGSystem:
         tools = ToolFactory(collection).create_tools()
         self.agent_graph = create_agent_graph(llm, tools)
 
-    def get_config(self):
-        cfg = {"configurable": {"thread_id": self.thread_id}, "recursion_limit": self.recursion_limit}
-        handler = self.observability.get_handler()
+    def get_config(self, session_id=None):
+        thread_id = session_id or self.thread_id
+        cfg = {"configurable": {"thread_id": thread_id}, "recursion_limit": self.recursion_limit}
+        request_id = uuid.uuid4().hex
+        cfg["metadata"] = {"request_id": request_id, "langfuse_session_id": thread_id}
+        handler = self.observability.get_handler(request_id)
         if handler:
             cfg["callbacks"] = [handler]
         return cfg
 
-    def reset_thread(self):
+    def reset_thread(self, session_id=None):
         try:
-            self.agent_graph.checkpointer.delete_thread(self.thread_id)
+            self.agent_graph.checkpointer.delete_thread(session_id or self.thread_id)
         except Exception as e:
             print(f"提示：无法删除会话 {self.thread_id}：{e}")
-        self.thread_id = str(uuid.uuid4())
+        if session_id is None:
+            self.thread_id = str(uuid.uuid4())

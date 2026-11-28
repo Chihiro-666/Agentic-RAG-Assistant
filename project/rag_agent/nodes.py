@@ -1,8 +1,13 @@
+import re
+from uuid import uuid4
+from langgraph.config import get_config
 from typing import Literal, Set
 from langchain_core.messages import SystemMessage, HumanMessage, RemoveMessage, AIMessage, ToolMessage
 from langgraph.types import Command
 from .graph_state import State, AgentState
-from .schemas import QueryAnalysis
+from .schemas import QueryAnalysis, ResearchPlan
+from .citations import MARKER, citation_catalog, related_passages
+from core.execution_logger import log_evidence_trace
 from .prompts import *
 from utils import estimate_context_tokens
 from config import BASE_TOKEN_THRESHOLD, CHILD_CHUNK_SEPARATOR, MAIN_HISTORY_MESSAGES_TO_KEEP, TOKEN_GROWTH_FACTOR
@@ -11,6 +16,30 @@ if MAIN_HISTORY_MESSAGES_TO_KEEP < 2:
     raise ValueError("MAIN_HISTORY_MESSAGES_TO_KEEP 必须至少为 2。")
 
 PRE_ANSWER_HISTORY_MESSAGES_TO_KEEP = max(MAIN_HISTORY_MESSAGES_TO_KEEP - 1, 0)
+
+
+def definition_term(question):
+    """Recognize a standalone, explicitly named Chinese definition question."""
+    match = re.fullmatch(r"(?:请问)?(?:什么是([\w +#.-]{1,40})|([\w +#.-]{1,40})是什么)[？?]?", question.strip())
+    if not match or re.search(r"以及|并且|分别|还有|区别|它|上述|这个|那个", question):
+        return None
+    return (match.group(1) or match.group(2)).strip()
+
+
+def _is_assistant_capability_question(query: str) -> bool:
+    normalized_query = re.sub(r"\s+", "", query)
+    capability_phrases = (
+        "你能做什么",
+        "你可以做什么",
+        "你能够做什么",
+        "能做些什么",
+        "可以做些什么",
+        "能提供什么功能",
+        "你能帮我做什么",
+        "你可以帮我做什么",
+    )
+    return any(phrase in normalized_query for phrase in capability_phrases)
+
 
 def _is_plain_conversation_message(msg) -> bool:
     return (
@@ -107,13 +136,23 @@ def summarize_history(state: State, llm):
     updates["conversation_summary"] = summary_response.content.strip()
     return updates
 
-def rewrite_query(state: State, llm):
+def rewrite_query(state: State, llm, plan_facts=False):
     last_message = state["messages"][-1]
     current_query = str(last_message.content).strip()
     conversation_summary = state.get("conversation_summary", "").strip()
     pending_query = state.get("pendingQuery", "").strip()
     pending_clarifications = state.get("pendingClarifications", [])
     recent_messages = _recent_conversation(state["messages"], pending_query)
+
+    if not pending_query and _is_assistant_capability_question(current_query):
+        return {
+            "questionIsClear": True,
+            "originalQuery": current_query,
+            "pendingQuery": "",
+            "pendingClarifications": [],
+            "rewrittenQuestions": [current_query],
+            "fact_plans": [],
+        }
 
     context_parts = []
     if conversation_summary:
@@ -137,20 +176,32 @@ def rewrite_query(state: State, llm):
         original_query = current_query
 
     context_section = "\n\n".join(context_parts)
-    llm_with_structure = llm.with_structured_output(QueryAnalysis)
-    response = llm_with_structure.invoke([SystemMessage(content=get_rewrite_query_prompt()), HumanMessage(content=context_section)])
+    llm_with_structure = llm.with_structured_output(ResearchPlan if plan_facts else QueryAnalysis)
+    prompt = get_rewrite_query_prompt()
+    if plan_facts:
+        prompt += ("\n待查项用中性问题或属性名称描述，只覆盖用户要求。"
+                   "概念解释只需核实概念的含义或关键特征，不预设定义、阶段、数量或结论。")
+    response = llm_with_structure.invoke([SystemMessage(content=prompt), HumanMessage(content=context_section)])
     clarification_message_update = (
         [_name_internal_message(last_message, "clarification_response")]
         if pending_query else []
     )
 
     if response.questions and response.is_clear:
+        questions = [q.question for q in response.questions] if plan_facts else response.questions
+        facts = [q.facts for q in response.questions] if plan_facts else []
+        # Keep an explicitly named standalone definition as an open question.
+        # Resolve contextual follow-ups using the normal history-aware planner.
+        independent = (not recent_messages and not conversation_summary) or questions == [current_query]
+        if plan_facts and not pending_query and independent and definition_term(current_query):
+            questions, facts = [current_query], [[current_query]]
         return {
             "questionIsClear": True,
             "originalQuery": original_query,
             "pendingQuery": "",
             "pendingClarifications": [],
-            "rewrittenQuestions": response.questions,
+            "rewrittenQuestions": questions,
+            "fact_plans": facts,
             "messages": clarification_message_update,
         }
 
@@ -179,8 +230,11 @@ def orchestrator(state: AgentState, llm_with_tools):
     )
     if not state.get("messages"):
         human_msg = HumanMessage(content=state["question"], name="agent_question")
-        force_search = HumanMessage(content="回答此问题前，必须首先调用 'search_child_chunks' 检索文档。")
-        response = llm_with_tools.invoke([sys_msg] + summary_injection + [human_msg, force_search])
+        messages = [sys_msg] + summary_injection + [human_msg]
+        if not _is_assistant_capability_question(str(state["question"])):
+            force_search = HumanMessage(content="回答此问题前，必须首先调用 'search_child_chunks' 检索文档。")
+            messages.append(force_search)
+        response = llm_with_tools.invoke(messages)
         response = _name_internal_message(response, "agent_response")
         return {"messages": [human_msg, response], "tool_call_count": len(response.tool_calls or []), "iteration_count": 1}
 
@@ -293,7 +347,13 @@ def compress_context(state: AgentState, llm):
             block += "已执行的搜索查询：\n" + "\n".join(f"- {q}" for q in search_queries) + "\n"
         new_summary += block
 
-    return {"context_summary": new_summary, "messages": [RemoveMessage(id=m.id) for m in messages[1:]]}
+    # Keep immutable tool snapshots outside the lossy model summary.
+    contexts = list(dict.fromkeys([*state.get("retrieved_contexts", []), *_retrieval_contexts(messages)]))
+    headers = [chunk.partition("\n内容：")[0] for chunk in contexts]
+    if headers:
+        new_summary += "\n\n已检索证据索引：\n" + "\n".join(headers)
+    return {"context_summary": new_summary, "retrieved_contexts": contexts,
+            "messages": [RemoveMessage(id=m.id) for m in messages[1:]]}
 
 def collect_answer(state: AgentState):
     last_message = state["messages"][-1]
@@ -310,6 +370,70 @@ def collect_answer(state: AgentState):
     }
 # --- End of Agent Nodes---
 
+def cited_answer(question, answers, llm):
+    catalog = citation_catalog(answers)
+    lines = list(dict.fromkeys(f"{origin['quote']} [{ref}]"
+                               for ref, entry in catalog.items() for origin in entry["origins"]))
+    missing_questions = list(dict.fromkeys(
+        gap if gap in question else ans["question"].strip().rstrip("。？！?；; ")
+        for ans in answers for gap in ans["gaps"] if gap))
+    direct = len(answers) == 1 and answers[0].get("direct_lookup") and "什么是" not in question and "是什么" not in question
+    section_answer = None
+    if len(answers) == 1 and len(catalog) == 1 and not missing_questions:
+        section_answer = answers[0]["evidence"].get("0", {}).get("description")
+    if section_answer:
+        lines = [f"{section_answer} [{next(iter(catalog))}]"]
+    elif lines and not direct:
+        prompt = get_aggregation_prompt() + "\n仅根据已核实引文作答。文件名与未确认事项由程序另外展示。"
+        single_source = len(catalog) == 1 and not missing_questions
+        if single_source:
+            prompt = ("只依据引文，用简体中文直接回答用户。概念解释用两三句话概括含义和核心特征。"
+                      "只回答用户所问。输出一个正文段落。来源和引用由程序附上。")
+            material = "\n".join(dict.fromkeys(o["quote"] for o in next(iter(catalog.values()))["origins"]))
+        else:
+            prompt += "\n每行一个结论，行末复制支持该结论的 [E-…] 标记，覆盖所有给出的证据。"
+            material = "\n".join(lines)
+        response = llm.invoke([SystemMessage(content=prompt),
+                               HumanMessage(content=question + "\n\n已核实引文：\n" + material)],
+                              config={"tags": ["nostream"]})
+        draft = [s.strip() for s in response.content.splitlines() if s.strip()]
+        if single_source and draft and "[E-" not in response.content:
+            ref = next(iter(catalog))
+            draft = ["\n".join(draft) + f" [{ref}]"]
+        used = set(MARKER.findall("\n".join(draft)))
+        if used == set(catalog) and draft and all(MARKER.search(s) and MARKER.sub("", s).strip()
+                                                   and "[E-" not in MARKER.sub("", s) for s in draft):
+            lines = draft
+    if all(ans["stop_reason"] == "empty_first_search" for ans in answers):
+        lines = ["本次检索未能核实，首轮检索未找到相关内容。"]
+    elif missing_questions:
+        lines.append("本次检索未能找到足够依据回答这个问题。" if not lines and len(answers) == 1 else
+                     "本次检索尚未核实：" + "；".join(missing_questions) + "。")
+        background = []
+        for ans in answers:
+            if not ans["gaps"]:
+                continue
+            for record, quote, call_id in related_passages(ans):
+                ref = record["id"]
+                entry = catalog.setdefault(ref, {"source": record["source"], "parent_id": record["parent_id"],
+                                                 "text": record["text"], "origins": []})
+                entry["origins"].append({"call_id": call_id, "question": ans["question"],
+                                         "role": "background", "quote": quote})
+                preview = " ".join(quote.split())
+                background.append(f"> {preview} [{ref}]")
+        if background:
+            lines.append("**本次检索到的相关原文（供参考）**")
+            lines.extend(dict.fromkeys(background))
+        else:
+            lines.append("没有找到可补充展示的相关原文。")
+    request_id = get_config().get("metadata", {}).get("request_id") or uuid4().hex
+    trace = {"request_id": request_id, "question": question,
+             "subquestions": [{"question": a["question"], "rounds": a["rounds"],
+                               "stop_reason": a["stop_reason"]} for a in answers]}
+    log_evidence_trace(trace)
+    return AIMessage(content="\n\n".join(lines), additional_kwargs={"citations": catalog, "trace": trace})
+
+
 def aggregate_answers(state: State, llm):
     messages = state.get("messages", [])
     plain_messages = [msg for msg in messages if _is_plain_conversation_message(msg)]
@@ -321,6 +445,47 @@ def aggregate_answers(state: State, llm):
         return {"messages": removals + [AIMessage(content="暂时没有生成答案。")]}
 
     sorted_answers = sorted(state["agent_answers"], key=lambda x: x["index"])
+    tracked = [a for a in sorted_answers if "rounds" in a
+               and all("evidence_id" in v for v in a.get("evidence", {}).values())
+               and all("call_id" in r for r in a["rounds"])]
+    if tracked:
+        message = cited_answer(state["originalQuery"], tracked, llm)
+        other_answers = [a["answer"] for a in sorted_answers if a not in tracked]
+        if other_answers:
+            message.content = "\n\n".join([message.content, *other_answers])
+        return {"messages": removals + [message]}
+    direct = len(sorted_answers) == 1 and sorted_answers[0].get("direct_lookup")
+    has_gaps = any(ans.get("gaps") for ans in sorted_answers)
+    if direct and not has_gaps:
+        answer = "\n\n".join(ans["answer"] for ans in sorted_answers)
+        return {"messages": removals + [AIMessage(content=answer)]}
+
+    if has_gaps:
+        formatted_answers = []
+        for i, ans in enumerate(sorted_answers, start=1):
+            section = [f"检索问题 {i}：{ans['question']}", "已核实的证据："]
+            verified = ans.get("evidence", {})
+            if verified:
+                for item in verified.values():
+                    citation = f"（来源：{item['source']}）" if item.get("source") else ""
+                    section.append(f"- {item['quote']}{citation}")
+            else:
+                section.append("- 没有取得可确认的直接证据。")
+            gaps = ans.get("gaps", [])
+            if gaps:
+                section.append("未核实的待查项（不是已确认的事实）：")
+                section.extend(f"- {gap}" for gap in gaps)
+            formatted_answers.append("\n".join(section))
+
+        user_message = HumanMessage(content=(
+            f"用户原始问题：{state['originalQuery']}\n\n"
+            + "\n\n".join(formatted_answers)
+        ))
+        synthesis_response = llm.invoke([
+            SystemMessage(content=get_aggregation_prompt()),
+            user_message,
+        ])
+        return {"messages": removals + [AIMessage(content=synthesis_response.content)]}
 
     formatted_answers = ""
     for i, ans in enumerate(sorted_answers, start=1):

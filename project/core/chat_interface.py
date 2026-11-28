@@ -1,7 +1,17 @@
 import json
 import re
+from html import escape
+from rag_agent.citations import MARKER
 from langchain_core.messages import HumanMessage, AIMessageChunk, ToolMessage
 from core.execution_logger import log_chat_end, log_chat_start, log_error
+
+
+"""
+ Gradio 聊天界面和 LangGraph 对话工作流之间的适配层。
+它接收用户的问题，交给 RAG Agent 处理，
+再把 Agent 运行中的信息——例如问题分析、工具调用、检索结果和最终回答——整理成 Gradio 能显示的消息，并逐步返回。
+可以把它理解成“聊天流程的翻译员”：一边读懂 Agent 发出的事件，一边把它们转换为用户在聊天窗口里看到的内容。
+"""
 
 SYSTEM_NODES = {"summarize_history", "rewrite_query"}
 FINAL_RESPONSE_NODES = {"aggregate_answers"}
@@ -12,11 +22,6 @@ TOOL_DISPLAY_NAMES = {
 TOOL_RESULT_MESSAGES = {
     "NO_RELEVANT_CHUNKS": "未在知识库中找到相关文档片段。",
     "NO_PARENT_DOCUMENT": "未找到对应的完整文档内容。",
-}
-
-SYSTEM_NODE_CONFIG = {
-    "rewrite_query":     {"title": "🔍 问题分析与改写"},
-    "summarize_history": {"title": "📋 对话历史摘要"},
 }
 
 # --- Helpers ---
@@ -45,22 +50,48 @@ def parse_rewrite_json(buffer):
         return None
 
 
-def format_rewrite_content(buffer):
-    data = parse_rewrite_json(buffer)
-    if not data:
-        return "⏳ 正在分析问题…"
-    if data.get("is_clear"):
-        lines = ["✅ **问题清晰**"]
-        if data.get("questions"):
-            lines += ["\n**改写后的检索问题：**"] + [f"- {q}" for q in data["questions"]]
-    else:
-        lines = ["❓ **需要补充信息**"]
-        clarification = data.get("clarification_needed", "")
-        if clarification and clarification.strip().lower() != "no":
-            lines.append(f"\n需要补充： *{clarification}*")
-    return "\n".join(lines)
-
 # --- End of Helpers ---
+
+def render_citations(message):
+    trace = message.additional_kwargs.get("trace")
+    if not trace:
+        return message.content
+    if trace["subquestions"] and all(s["stop_reason"] == "empty_first_search" for s in trace["subquestions"]):
+        return message.content
+    catalog = message.additional_kwargs.get("citations", {})
+    calls = {step["call_id"]: step["call"] for sub in trace["subquestions"] for step in sub["rounds"]}
+    rendered = []
+    for line in message.content.splitlines():
+        refs = list(dict.fromkeys(MARKER.findall(line)))
+        rendered.append(MARKER.sub("", line).rstrip())
+        for ref in refs:
+            if ref not in catalog:
+                continue
+            entry = catalog[ref]
+            locations = []
+            for origin in entry["origins"]:
+                call = calls[origin["call_id"]]
+                params = json.dumps(call["args"], ensure_ascii=False)
+                locations.append(f"{origin['question']}\n引文：{origin['quote']}\n"
+                                 f"{call['name']} {params}\n调用 {origin['call_id']}")
+            origins = "\n\n".join(locations)
+            # Keep Markdown processing outside the snapshot, including its blank lines.
+            original = escape(entry["text"]).replace("\n", "&#10;")
+            rendered.append(f"<details><summary>查看原文 · {escape(entry['source'])} · {ref}</summary>"
+                            f"<pre>{original}</pre><p>引用位置与工具调用</p><pre>{escape(origins)}</pre></details>")
+    events = []
+    for sub in trace["subquestions"]:
+        events.append(sub["question"])
+        for step in sub["rounds"]:
+            params = json.dumps(step["call"]["args"], ensure_ascii=False)
+            events.append(f"{step['reason']} · {step['call']['name']} {params}\n"
+                          f"调用 {step['call_id']} → {', '.join(step['returned_ids']) or '无证据'}")
+            if step.get("expanded_from"):
+                events.append("展开自 " + ", ".join(step["expanded_from"]))
+        events.append(f"停止条件：{sub['stop_reason']}\n")
+    rendered.append(f"<details><summary>执行记录 · {escape(trace['request_id'])}</summary>"
+                    f"<pre>{escape(chr(10).join(events))}</pre></details>")
+    return "\n\n".join(rendered)
 
 class ChatInterface:
 
@@ -68,20 +99,12 @@ class ChatInterface:
         self.rag_system = rag_system
 
     def _handle_system_node(self, chunk, node, response_messages, system_node_buffer):
-        """Update (or create) the collapsible system-node message and surface any clarification."""
+        """Keep internal analysis hidden while displaying any needed clarification."""
+        if node != "rewrite_query":
+            return
+
         system_node_buffer[node] = system_node_buffer.get(node, "") + chunk.content
-        buffer = system_node_buffer[node]
-        title  = SYSTEM_NODE_CONFIG[node]["title"]
-        content = format_rewrite_content(buffer) if node == "rewrite_query" else buffer
-
-        idx = find_msg_idx(response_messages, node)
-        if idx is None:
-            response_messages.append(make_message(content, title=title, node=node))
-        else:
-            response_messages[idx]["content"] = content
-
-        if node == "rewrite_query":
-            self._surface_clarification(buffer, response_messages)
+        self._surface_clarification(system_node_buffer[node], response_messages)
 
     def _surface_clarification(self, buffer, response_messages):
         """If the query is unclear, add/update a plain clarification message."""
@@ -127,15 +150,15 @@ class ChatInterface:
             response_messages.append(make_message(""))
         response_messages[-1]["content"] += chunk.content
 
-    def chat(self, message, history):
+    def chat(self, message, history, session_id=None):
         """Generator that streams Gradio chat message dicts."""
         if not self.rag_system.agent_graph:
             yield "⚠️ 系统尚未初始化。"
             return
 
-        config        = self.rag_system.get_config()
+        config        = self.rag_system.get_config(session_id)
         current_state = self.rag_system.agent_graph.get_state(config)
-        log_chat_start(message.strip(), self.rag_system.thread_id, bool(current_state.next))
+        log_chat_start(message.strip(), config["configurable"]["thread_id"], bool(current_state.next))
 
         try:
             if current_state.next:
@@ -169,12 +192,23 @@ class ChatInterface:
                 yield response_messages
 
             final_state = self.rag_system.agent_graph.get_state(config)
+            if not final_state.next and final_state.values.get("messages"):
+                final_message = final_state.values["messages"][-1]
+                final_text = render_citations(final_message)
+                if final_message.additional_kwargs.get("trace"):
+                    # The completed answer already has an expandable execution log.
+                    response_messages = []
+                if not response_messages or "metadata" in response_messages[-1]:
+                    response_messages.append(make_message(final_text))
+                else:
+                    response_messages[-1]["content"] = final_text
+                yield response_messages
             log_chat_end(getattr(final_state, "values", final_state))
 
         except Exception as e:
             log_error("chat", e)
             yield f"❌ 发生错误：{str(e)}"
 
-    def clear_session(self):
-        self.rag_system.reset_thread()
+    def clear_session(self, session_id=None):
+        self.rag_system.reset_thread(session_id)
         self.rag_system.observability.flush()

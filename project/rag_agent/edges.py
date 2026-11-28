@@ -8,8 +8,10 @@ def route_after_rewrite(state: State) -> Literal["request_clarification", "agent
     if not state.get("questionIsClear", False):
         decision = "request_clarification"
     else:
+        plans = state.get("fact_plans", [])
         decision = [
-                Send("agent", {"question": query, "question_index": idx, "messages": []})
+                Send("agent", {"question": query, "question_index": idx, "messages": [],
+                               "facts": plans[idx] if idx < len(plans) else [query]})
                 for idx, query in enumerate(state["rewrittenQuestions"])
             ]
     log_route("after_rewrite", decision, state)

@@ -4,6 +4,12 @@ import config
 from pathlib import Path
 from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
 
+"""
+负责把 Markdown 文档切成适合 RAG 使用的文本块。
+先把文档切成较大的章节片段，再把每个片段切成更小的检索单元。
+"""
+
+
 class DocumentChunker:
     def __init__(self):
         if config.MIN_PARENT_SIZE <= 0 or config.MAX_PARENT_SIZE < config.MIN_PARENT_SIZE:

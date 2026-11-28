@@ -17,8 +17,9 @@ from .nodes import (
     summarize_history,
 )
 from .edges import route_after_orchestrator_call, route_after_rewrite
+from .evidence import build_evidence_agent
 
-def create_agent_graph(llm, tools_list):
+def create_agent_graph(llm, tools_list, *, evidence_loop=True):
     llm_with_tools = llm.bind_tools(tools_list)
     tool_node = ToolNode(tools_list)
 
@@ -41,10 +42,12 @@ def create_agent_graph(llm, tools_list):
     agent_builder.add_edge("collect_answer", END)
 
     agent_subgraph = agent_builder.compile()
+    if evidence_loop:
+        agent_subgraph = build_evidence_agent(llm, tools_list, agent_subgraph)
 
     graph_builder = StateGraph(State)
     graph_builder.add_node("summarize_history", logged_node("main.summarize_history", partial(summarize_history, llm=llm)))
-    graph_builder.add_node("rewrite_query", logged_node("main.rewrite_query", partial(rewrite_query, llm=llm)))
+    graph_builder.add_node("rewrite_query", logged_node("main.rewrite_query", partial(rewrite_query, llm=llm, plan_facts=evidence_loop)))
     graph_builder.add_node("request_clarification", logged_node("main.request_clarification", request_clarification))
     graph_builder.add_node("agent", agent_subgraph)
     graph_builder.add_node("aggregate_answers", logged_node("main.aggregate_answers", partial(aggregate_answers, llm=llm)))
@@ -58,5 +61,5 @@ def create_agent_graph(llm, tools_list):
 
     agent_graph = graph_builder.compile(checkpointer=checkpointer, interrupt_before=["request_clarification"])
 
-    print("✓ Agent 工作流编译成功。")
+    print("Agent 工作流编译成功。")
     return agent_graph

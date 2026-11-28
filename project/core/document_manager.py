@@ -3,6 +3,18 @@ import shutil
 import config
 from utils import pdfs_to_markdowns, clear_directory_contents
 
+"""
+“文档入口管理器”，负责把用户上传的 PDF / Markdown 文件，变成知识库中可用的内容。
+
+它做三件事：
+
+    1.接收上传文件
+    2.把文件转换/保存为 Markdown
+    3.把文档切成块并写入向量数据库和父块存储，供后续 RAG 检索使用
+可以把它理解成“知识库的装载员”。
+"""
+
+
 class DocumentManager:
 
     def __init__(self, rag_system):

@@ -21,12 +21,19 @@ class State(MessagesState):
     pendingQuery: str = ""
     pendingClarifications: List[str] = []
     rewrittenQuestions: List[str] = []
+    fact_plans: List[List[str]]
     agent_answers: Annotated[List[dict], accumulate_or_reset] = []
 
 class AgentState(MessagesState):
     """State for individual agent subgraph"""
     question: str = ""
     question_index: int = 0
+    facts: List[str]
+    evidence: dict
+    rounds: List[dict]
+    next_call: dict
+    stop_reason: str
+    direct_lookup: bool
     context_summary: str = ""
     retrieval_keys: Annotated[Set[str], set_union] = set()
     retrieved_contexts: Annotated[List[str], append_unique] = []

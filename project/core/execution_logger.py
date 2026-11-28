@@ -199,6 +199,10 @@ def log_error(scope: str, error: Exception) -> None:
     _print_block(f"错误：{scope}", {"类型": error.__class__.__name__, "信息": str(error)}, "red")
 
 
+def log_evidence_trace(trace: dict) -> None:
+    _print_block("证据检索轨迹", trace, "blue")
+
+
 def logged_node(name: str, fn):
     def _wrapped(state, *args, **kwargs):
         log_node_start(name, state)

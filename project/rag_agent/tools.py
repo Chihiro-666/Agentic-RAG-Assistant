@@ -1,5 +1,6 @@
 from langchain_core.tools import tool
 import config
+from .citations import format_chunk
 from db.parent_store_manager import ParentStoreManager
 from core.execution_logger import log_error, log_tool_end, log_tool_start
 
@@ -33,9 +34,7 @@ class ToolFactory:
                 return output
 
             output = config.CHILD_CHUNK_SEPARATOR.join([
-                f"父块 ID：{doc.metadata.get('parent_id', '')}\n"
-                f"文件名：{doc.metadata.get('source', '')}\n"
-                f"内容：{doc.page_content.strip()}"
+                format_chunk("child", doc.metadata.get("source", ""), doc.metadata.get("parent_id", ""), doc.page_content)
                 for doc in results
             ])
             log_tool_end("search_child_chunks", output)
@@ -64,11 +63,7 @@ class ToolFactory:
                 log_tool_end("retrieve_parent_chunks", output)
                 return output
 
-            output = (
-                f"父块 ID：{parent.get('parent_id', 'n/a')}\n"
-                f"文件名：{parent.get('metadata', {}).get('source', 'unknown')}\n"
-                f"内容：{parent.get('content', '').strip()}"
-            )
+            output = format_chunk("parent", parent["metadata"].get("source", ""), parent_id, parent["content"])
             log_tool_end("retrieve_parent_chunks", output)
             return output
 

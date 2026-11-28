@@ -4,6 +4,26 @@ from core.document_manager import DocumentManager
 from core.rag_system import RAGSystem
 import os
 
+"""
+1.初始化后端对象
+创建 RAGSystem 并初始化检索与对话系统。
+创建 DocumentManager，负责文档管理。
+创建 ChatInterface，负责聊天。
+
+2.定义界面操作的处理函数
+format_file_list()：读取并显示知识库文档列表。
+upload_handler()：收到上传文件后，调用文档管理器添加文件，并显示处理结果。
+clear_handler()：清空文档；如果失败，就通过 Gradio 显示错误。
+chat_handler()：把用户消息交给聊天接口，并逐段返回回复。
+clear_chat_handler()：清除当前聊天会话。
+
+3.用 Gradio 搭建页面
+gr.Blocks 是整个页面。
+页面有“文档管理”和“对话”两个标签页。
+.click(...) 把按钮点击事件连接到处理函数；聊天框则连接到 chat_handler
+
+"""
+
 ASSETS_DIR = os.path.join(os.path.dirname(__file__), "..", "assets")
 
 
@@ -40,12 +60,12 @@ def create_gradio_ui():
             gr.Error(f"清空文档失败：{exc}")
         return format_file_list()
 
-    def chat_handler(msg, hist):
-        for chunk in chat_interface.chat(msg, hist):
+    def chat_handler(msg, hist, request: gr.Request):
+        for chunk in chat_interface.chat(msg, hist, request.session_hash):
             yield chunk
 
-    def clear_chat_handler():
-        chat_interface.clear_session()
+    def clear_chat_handler(request: gr.Request):
+        chat_interface.clear_session(request.session_hash)
 
     with gr.Blocks(title="智能知识库助手") as demo:
         gr.Markdown("# 智能知识库助手\n\n管理文档，并基于知识库进行对话。", elem_id="app-header")
@@ -89,6 +109,7 @@ def create_gradio_ui():
                 show_label=False,
                 avatar_images=(None, os.path.join(ASSETS_DIR, "chatbot_avatar.png")),
                 layout="bubble",
+                buttons=["copy"],
                 elem_id="chatbot"
             )
             chatbot.clear(clear_chat_handler)

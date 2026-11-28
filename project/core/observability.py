@@ -32,13 +32,14 @@ class Observability:
                 self._enabled = False
                 return
 
-            self._handler = CallbackHandler()
+            self._handler = CallbackHandler
         except Exception as exc:
             logger.warning("初始化 Langfuse 失败：%s", exc)
             self._enabled = False
 
-    def get_handler(self):
-        return self._handler
+    def get_handler(self, request_id=None):
+        if self._handler:
+            return self._handler(trace_context={"trace_id": request_id} if request_id else None)
 
     def flush(self):
         if self._client is not None:

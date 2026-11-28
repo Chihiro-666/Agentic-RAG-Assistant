@@ -1,0 +1,138 @@
+[
+  {
+    "id": "remote",
+    "split": "dev",
+    "category": "single",
+    "turns": [
+      "员工每月最多可以远程办公多少天？"
+    ],
+    "points": [
+      "6 天"
+    ],
+    "evidence": [
+      {
+        "source": "company_hr_manual.md",
+        "quote": "每月远程办公最多 6 天"
+      }
+    ]
+  },
+  {
+    "id": "warranty",
+    "split": "holdout",
+    "category": "single",
+    "turns": [
+      "Astra X1 的整机和光源各保修多久？"
+    ],
+    "points": [
+      "整机 2 年",
+      "光源 5 年"
+    ],
+    "evidence": [
+      {
+        "source": "product_astra_x1_manual.md",
+        "quote": "整机保修 2 年，光源保修 5 年"
+      }
+    ]
+  },
+  {
+    "id": "deadlines",
+    "split": "dev",
+    "category": "cross_document",
+    "turns": [
+      "远程办公应提前多久申请？另外，出差结束后应在多久内提交报销单？"
+    ],
+    "points": [
+      "提前一天",
+      "出差结束后 7 个自然日内"
+    ],
+    "evidence": [
+      {
+        "source": "company_hr_manual.md",
+        "quote": "远程办公需要提前一天"
+      },
+      {
+        "source": "travel_reimbursement_policy.md",
+        "quote": "出差结束后 7 个自然日内提交报销单"
+      }
+    ]
+  },
+  {
+    "id": "timeouts",
+    "split": "holdout",
+    "category": "cross_document",
+    "turns": [
+      "网关 FAQ 的 504 后端超时阈值是多少？v1.8.0 修复大文件上传后总超时延长到多久？"
+    ],
+    "points": [
+      "后端 15 秒",
+      "上传 10 分钟"
+    ],
+    "evidence": [
+      {
+        "source": "api_gateway_faq.md",
+        "quote": "后端服务未在 15 秒内返回结果"
+      },
+      {
+        "source": "weekly_release_notes.md",
+        "quote": "总超时时间延长到 10 分钟"
+      }
+    ]
+  },
+  {
+    "id": "hotel",
+    "split": "dev",
+    "category": "multi_turn",
+    "turns": [
+      "出差去一线城市，每晚上限是多少？",
+      "那其他城市呢？"
+    ],
+    "points": [
+      "每晚 500 元"
+    ],
+    "evidence": [
+      {
+        "source": "travel_reimbursement_policy.md",
+        "quote": "其他城市为每晚 500 元"
+      }
+    ]
+  },
+  {
+    "id": "token",
+    "split": "holdout",
+    "category": "multi_turn",
+    "turns": [
+      "API Gateway 的 Access Token 默认有效期多久？",
+      "那 Refresh Token 呢，能用几次？"
+    ],
+    "points": [
+      "30 天",
+      "只能使用一次"
+    ],
+    "evidence": [
+      {
+        "source": "api_gateway_faq.md",
+        "quote": "Refresh Token 有效期为 30 天，且只能使用一次"
+      }
+    ]
+  },
+  {
+    "id": "battery",
+    "split": "dev",
+    "category": "unanswerable",
+    "turns": [
+      "Astra X1 遥控器原配电池的型号是什么？"
+    ],
+    "points": [],
+    "evidence": []
+  },
+  {
+    "id": "pet",
+    "split": "holdout",
+    "category": "unanswerable",
+    "turns": [
+      "按员工手册，宠物就医陪护假每年有几天？"
+    ],
+    "points": [],
+    "evidence": []
+  }
+]
